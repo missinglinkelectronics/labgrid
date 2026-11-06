@@ -840,6 +840,37 @@ _labgrid_client_xlx()
     esac
 }
 
+_labgrid_client_intel()
+{
+    local cur prev words cword
+    _init_completion || return
+
+    case "$prev" in
+    -n|--name)
+        _labgrid_complete match-names "$cur"
+        return
+        ;;
+    esac
+
+    case "$cur" in
+    -*)
+        COMPREPLY=( $(compgen -W "--name $_labgrid_shared_options" -- "$cur") )
+        ;;
+    *)
+        local args
+        _labgrid_count_args "@(-n|--name)" || return
+        case "$args" in
+        2)
+            COMPREPLY=( $(compgen -W "program-bitstream" -- "$cur") )
+            ;;
+        3)
+            _filedir
+            ;;
+        esac
+        ;;
+    esac
+}
+
 _labgrid_client_export()
 {
     local cur prev words cword
@@ -961,7 +992,8 @@ _labgrid_client()
                                reservations \
                                version \
                                export \
-                               xlx"
+                               xlx \
+                               intel"
             COMPREPLY=( $(compgen -W "$subcommands" -- "$cur") )
             return
             ;;

@@ -412,6 +412,19 @@ class USBNetworkInterface(USBResource, NetworkInterface):
 
 @target_factory.reg_resource
 @attr.s(eq=False)
+class QuartusUSBJTAG(USBResource):
+    jtagd_cmd = attr.ib(default="jtagd")
+    jtagd_password = attr.ib(default="password1234")
+    jtagd_port = attr.ib(factory=int)
+    device_name = attr.ib(default="Arrow-USB-Blaster")
+    device_port = attr.ib(default="")
+
+    def __attrs_post_init__(self):
+        super().__attrs_post_init__()
+
+
+@target_factory.reg_resource
+@attr.s(eq=False)
 class AlteraUSBBlaster(USBResource):
     def filter_match(self, device):
         if device.properties.get('ID_VENDOR_ID') != "09fb":

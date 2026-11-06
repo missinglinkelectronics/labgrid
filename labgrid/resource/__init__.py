@@ -17,6 +17,7 @@ from .udev import (
     LXAUSBMux,
     MatchedSysfsGPIO,
     MXSUSBLoader,
+    QuartusUSBJTAG,
     RKUSBLoader,
     SiSPMPowerPort,
     SigrokUSBDevice,
@@ -53,3 +54,4 @@ from .eth008 import Eth008DigitalOutput
 from .laa import LAASerialPort, LAAPowerPort, LAAUSBGadgetMassStorage, \
                  LAAUSBPort, LAAButtonPort, \
                  LAALed, LAATempSensor, LAAWattMeter, LAAProvider
+from ..driver.quartuspgmdriver import QuartusPGMDriver

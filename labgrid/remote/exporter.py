@@ -3,10 +3,12 @@ them available to other clients on the same coordinator"""
 
 import argparse
 import asyncio
+import importlib.util
 import logging
 import sys
 import os
 import os.path
+import tempfile
 import traceback
 import signal
 import shutil
@@ -362,6 +364,89 @@ class USBGenericExport(ResourceExport):
             "vendor_id": self.local.vendor_id,
             "model_id": self.local.model_id,
         }
+
+
+@attr.s(eq=False)
+class QuartusServerExport(USBGenericExport):
+    """ ResourceExport for a QuartusUSBJTAG via ``jtagd``"""
+
+    def __attrs_post_init__(self):
+        super().__attrs_post_init__()
+        self.child = None
+        self.jtagd_port = self.local.jtagd_port
+        self.cfg_tempfile = None
+
+    def __del__(self):
+        if self.child is not None:
+            self.stop()
+
+    def _start(self, start_params):
+        """Start ``jtagd`` subprocess"""
+        assert self.local.avail
+        assert self.child is None
+
+        if not self.jtagd_port:
+            self.jtagd_port = get_free_port()
+
+        self.cfg_tempfile = tempfile.NamedTemporaryFile()
+        self.cfg_tempfile.write(
+                f"Password = \"{self.local.jtagd_password}\";".encode('utf-8'))
+        self.cfg_tempfile.flush()
+
+        # find the right path to the library and modify the env
+        lib_path = importlib.util.find_spec('libhwsf').origin
+        ld_preload = [lib_path, os.getenv('LD_PRELOAD', "")]
+        my_env = os.environ.copy()
+        my_env["LD_PRELOAD"] = os.pathsep.join(ld_preload)
+        my_env["HWSF_DEV"] = "path:" + self.local.device.sys_name
+
+        cmd = f"{self.local.jtagd_cmd} --foreground --port {self.jtagd_port} --config {self.cfg_tempfile.name}"
+
+        # jtagd can filter Altera USB-Blaster devices by serial
+        if self.local.serial_short:
+            cmd += f" --auto-detect-filter {self.local.serial_short}"
+
+        self.logger.info("starting jtagd for %s on port %s with command LD_PRELOAD+=%s HWSF_DEV=%s %s",
+                         self.local.device.sys_name, self.jtagd_port, lib_path,
+                         my_env['HWSF_DEV'], cmd)
+        self.child = subprocess.Popen(cmd, env=my_env, shell=True, preexec_fn=os.setsid)
+
+    def _stop(self,  start_params):
+        """Stop ``jtagd`` subprocess"""
+        assert self.child
+        child = self.child
+        self.child = None
+        self.cfg_tempfile = None
+        child.terminate()
+        try:
+            child.wait(2.0)
+        except subprocess.TimeoutExpired:
+            self.logger.warning("jtagd on port %s still running after SIGTERM",
+                                self.jtagd_port)
+            child.kill()
+            child.wait(1.0)
+
+        self.logger.info("stopped jtagd on port %s", self.jtagd_port)
+
+    def _get_params(self):
+        """Helper function to return parameters"""
+        return {
+            **super()._get_params(),
+            "jtagd_cmd": self.local.jtagd_cmd,
+            "jtagd_port": self.jtagd_port,
+            "jtagd_password": self.local.jtagd_password,
+            "device_name": self.local.device_name,
+            "device_port": self.local.device_port,
+            "extra": {
+                "jtag_conf": f"""Remote1 {{
+        Host = \"{self.host}:{self.jtagd_port}\";
+        Password = \"{self.local.jtagd_password}\";
+}}"""
+            }
+        }
+
+
+exports["QuartusUSBJTAG"] = QuartusServerExport
 
 
 @attr.s(eq=False)

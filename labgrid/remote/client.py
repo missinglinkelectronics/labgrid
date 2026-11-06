@@ -1568,6 +1568,34 @@ class ClientSession:
             url[1] = res.host
         print(':'.join(url))
 
+    def _get_quartus(self, name):
+        place = self.get_acquired_place()
+        target = self._get_target(place)
+        from ..driver.quartuspgmdriver import QuartusPGMDriver
+        from ..resource.remote import NetworkQuartusUSBJTAG
+        drv = None
+        for resource in target.resources:
+            if isinstance(resource, NetworkQuartusUSBJTAG):
+                try:
+                    drv = target.get_driver(QuartusPGMDriver, name=name)
+                except NoDriverFoundError:
+                    target.set_binding_map({"interface": name})
+                    drv = QuartusPGMDriver(target, name=name)
+                break
+        if not drv:
+            raise UserError("target has no compatible resource available")
+        target.activate(drv)
+        return drv
+
+    def intel_program_bitstream(self):
+        drv = self._get_quartus(self.args.name)
+        processwrapper.enable_print()
+        try:
+            drv.flash(self.args.bitstream)
+        except subprocess.CalledProcessError as e:
+            raise UserError(f"programming failed with {e.returncode}\n{(e.stdout + e.stderr).decode('utf-8')}")
+        processwrapper.disable_print()
+
     def write_image(self):
         place = self.get_acquired_place()
         target = self._get_target(place)
@@ -2269,6 +2297,20 @@ def get_parser(auto_doc_mode=False) -> "argparse.ArgumentParser | AutoProgramArg
 
     xlx_subparser = xlx_subparsers.add_parser('agent-url', help='print the agent url')
     xlx_subparser.set_defaults(func=ClientSession.xlx_agent_url)
+
+    subparser = subparsers.add_parser('intel', help="connect to a Quartus Jtagd Server")
+    subparser.add_argument("--name", "-n", help="optional resource name")
+    subparser.set_defaults(func=lambda _: subparser.print_help())
+
+    intel_subparsers = subparser.add_subparsers(
+        dest='subcommand',
+        title='available subcommands',
+        metavar="SUBCOMMAND",
+    )
+
+    intel_subparser = intel_subparsers.add_parser('program-bitstream', help="program bitstream")
+    intel_subparser.add_argument('bitstream', type=pathlib.PurePath, help="bitstream file")
+    intel_subparser.set_defaults(func=ClientSession.intel_program_bitstream)
 
     subparser = subparsers.add_parser("reserve", help="create a reservation")
     subparser.add_argument("--wait", action="store_true", help="wait until the reservation is allocated")
