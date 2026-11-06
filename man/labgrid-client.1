@@ -455,6 +455,38 @@ Forward local port LOCAL to remote port REMOTE. If LOCAL is unspecified, an arbi
 .B \-\-remote, \-R
 Forward remote port REMOTE to local port LOCAL
 .UNINDENT
+.SS labgrid\-client intel
+.sp
+connect to a Quartus Jtagd Server
+.INDENT 0.0
+.INDENT 3.5
+.sp
+.EX
+usage: labgrid\-client intel [\-\-name NAME] SUBCOMMAND ...
+.EE
+.UNINDENT
+.UNINDENT
+.INDENT 0.0
+.TP
+.B \-\-name <name>, \-n <name>
+optional resource name
+.UNINDENT
+.SS labgrid\-client intel program\-bitstream
+.sp
+program bitstream
+.INDENT 0.0
+.INDENT 3.5
+.sp
+.EX
+usage: labgrid\-client intel program\-bitstream bitstream
+.EE
+.UNINDENT
+.UNINDENT
+.INDENT 0.0
+.TP
+.B bitstream
+bitstream file
+.UNINDENT
 .SS labgrid\-client io
 .sp
 change (or get) a digital IO status
@@ -1115,6 +1147,86 @@ Choose tool for writing images (default: dd)
 .TP
 .B \-\-name <name>, \-n <name>
 optional resource name
+.UNINDENT
+.SS labgrid\-client xlx
+.sp
+connect to a Xilinx Vivado hardware server
+.INDENT 0.0
+.INDENT 3.5
+.sp
+.EX
+usage: labgrid\-client xlx [\-\-name NAME] SUBCOMMAND ...
+.EE
+.UNINDENT
+.UNINDENT
+.INDENT 0.0
+.TP
+.B \-\-name <name>, \-n <name>
+optional resource name
+.UNINDENT
+.SS labgrid\-client xlx agent\-url
+.sp
+print the agent url
+.INDENT 0.0
+.INDENT 3.5
+.sp
+.EX
+usage: labgrid\-client xlx agent\-url
+.EE
+.UNINDENT
+.UNINDENT
+.SS labgrid\-client xlx boot
+.sp
+force boot mode and reset device
+.INDENT 0.0
+.INDENT 3.5
+.sp
+.EX
+usage: labgrid\-client xlx boot bootmode
+.EE
+.UNINDENT
+.UNINDENT
+.INDENT 0.0
+.TP
+.B bootmode
+Boot mode to select (jtag, sd, qsmi, emmc, usb
+.UNINDENT
+.SS labgrid\-client xlx program\-bitstream
+.sp
+program bitstream
+.INDENT 0.0
+.INDENT 3.5
+.sp
+.EX
+usage: labgrid\-client xlx program\-bitstream bitstream
+.EE
+.UNINDENT
+.UNINDENT
+.INDENT 0.0
+.TP
+.B bitstream
+bitstream file
+.UNINDENT
+.SS labgrid\-client xlx xsdb
+.sp
+run XSDB and connect to Vivado hardware server
+.INDENT 0.0
+.INDENT 3.5
+.sp
+.EX
+usage: labgrid\-client xlx xsdb [\-i] [tcl_cmds]
+.EE
+.UNINDENT
+.UNINDENT
+.INDENT 0.0
+.TP
+.B tcl_cmds
+Tcl command to execute
+.UNINDENT
+.INDENT 0.0
+.TP
+.B \-i, \-\-interactive
+enter interactive mode after executing Tcl command
 .UNINDENT
 .SH CONFIGURATION FILE
 .sp
