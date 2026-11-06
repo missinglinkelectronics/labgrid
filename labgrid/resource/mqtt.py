@@ -74,3 +74,4 @@ class MQTTResource(ManagedResource):
 class TasmotaPowerPort(MQTTResource):
     power_topic = attr.ib(default=None, validator=attr.validators.instance_of(str))
     status_topic = attr.ib(default=None, validator=attr.validators.instance_of(str))
+    tele_topic = attr.ib(default=None, validator=attr.validators.optional(attr.validators.instance_of(str)))
