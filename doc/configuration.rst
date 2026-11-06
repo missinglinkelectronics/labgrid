@@ -2700,6 +2700,44 @@ Implements:
 Arguments:
   - delay (float, default=2.0): delay in seconds between off and on
 
+AMTPowerDriver
+~~~~~~~~~~~~~~
+An :any:`AMTPowerDriver` controls the power of a PC via Intel AMT using
+:program:`amtctrl`.
+
+Binds to:
+  port:
+    - `AMTPowerPort`_
+
+Implements:
+  - :any:`PowerProtocol`
+
+.. code-block:: yaml
+
+   AMTPowerDriver: {}
+
+Arguments:
+  - delay (float, default=5.0): delay in seconds between off and on
+
+IPMIPowerDriver
+~~~~~~~~~~~~~~~
+An :any:`IPMIPowerDriver` controls the power of a PC via IPMI using
+:program:`ipmi-power`.
+
+Binds to:
+  port:
+    - `IPMIPowerPort`_
+
+Implements:
+  - :any:`PowerProtocol`
+
+.. code-block:: yaml
+
+   IPMIPowerDriver: {}
+
+Arguments:
+  - delay (float, default=5.0): delay in seconds between off and on
+
 GpioDigitalOutputDriver
 ~~~~~~~~~~~~~~~~~~~~~~~
 The :any:`GpioDigitalOutputDriver` writes a digital signal to a GPIO line.
