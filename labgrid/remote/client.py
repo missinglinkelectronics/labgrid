@@ -940,7 +940,7 @@ class ClientSession:
         target = self._get_target(place)
         from ..resource.power import NetworkPowerPort, PDUDaemonPort
         from ..resource.remote import NetworkUSBPowerPort, NetworkSiSPMPowerPort, NetworkSysfsGPIO
-        from ..resource import TasmotaPowerPort, NetworkYKUSHPowerPort
+        from ..resource import TasmotaPowerPort, NetworkYKUSHPowerPort, AMTPowerPort, IPMIPowerPort
 
         drv = None
         try:
@@ -964,6 +964,10 @@ class ClientSession:
                 elif isinstance(resource, NetworkSysfsGPIO):
                     self._get_driver_or_new(target, "GpioDigitalOutputDriver", name=name)
                     drv = self._get_driver_or_new(target, "DigitalOutputPowerDriver", name=name)
+                elif isinstance(resource, AMTPowerPort):
+                    drv = self._get_driver_or_new(target, "AMTPowerDriver", name=name)
+                elif isinstance(resource, IPMIPowerPort):
+                    drv = self._get_driver_or_new(target, "IPMIPowerDriver", name=name)
                 if drv:
                     break
 
