@@ -1523,6 +1523,51 @@ class ClientSession:
         except FileNotFoundError as e:
             raise UserError(e)
 
+    def _get_xlx(self, name):
+        place = self.get_acquired_place()
+        target = self._get_target(place)
+        from ..driver.xsdbdriver import XSDBDriver
+        from ..resource.remote import NetworkXilinxUSBJTAG
+        drv = None
+        res = None
+        for resource in target.resources:
+            if isinstance(resource, NetworkXilinxUSBJTAG):
+                try:
+                    drv = target.get_driver(XSDBDriver, name=name)
+                except NoDriverFoundError:
+                    target.set_binding_map({"interface": name})
+                    drv = XSDBDriver(target, name=name)
+                res = resource
+                break
+        if not drv:
+            raise UserError("target has no compatible resource available")
+        target.activate(drv)
+        return (res, drv)
+
+    def xlx_run_xsdb(self):
+        _, drv = self._get_xlx(self.args.name)
+
+        drv.run([self.args.tcl_cmds],
+                interactive = self.args.interactive or not bool(self.args.tcl_cmds))
+
+    def xlx_program_bitstream(self):
+        _, drv = self._get_xlx(self.args.name)
+
+        processwrapper.enable_print()
+        drv.program_bitstream(self.args.bitstream)
+        processwrapper.disable_print()
+
+    def xlx_force_bootmode(self):
+        _, drv = self._get_xlx(self.args.name)
+        drv.force_bootmode_reset(self.args.bootmode.lower())
+
+    def xlx_agent_url(self):
+        res, _ = self._get_xlx(self.args.name)
+        url = res.agent_url.split(":")
+        if not url[1]:
+            url[1] = res.host
+        print(':'.join(url))
+
     def write_image(self):
         place = self.get_acquired_place()
         target = self._get_target(place)
@@ -2199,6 +2244,31 @@ def get_parser(auto_doc_mode=False) -> "argparse.ArgumentParser | AutoProgramArg
     subparser.add_argument("--name", "-n", help="optional resource name")
     subparser.add_argument("filename", help="filename to boot on the target")
     subparser.set_defaults(func=ClientSession.write_image)
+
+    subparser = subparsers.add_parser('xlx', help="connect to a Xilinx Vivado hardware server")
+    subparser.add_argument("--name", "-n", help="optional resource name")
+    subparser.set_defaults(func=lambda _: subparser.print_help())
+    xlx_subparsers = subparser.add_subparsers(
+        dest='subcommand',
+        title='available subcommands',
+        metavar="SUBCOMMAND",
+    )
+
+    xlx_subparser = xlx_subparsers.add_parser('xsdb', help="run XSDB and connect to Vivado hardware server")
+    xlx_subparser.add_argument('tcl_cmds', nargs='?', default='', help="Tcl command to execute")
+    xlx_subparser.add_argument('-i', '--interactive', action='store_true', help="enter interactive mode after executing Tcl command")
+    xlx_subparser.set_defaults(func=ClientSession.xlx_run_xsdb)
+
+    xlx_subparser = xlx_subparsers.add_parser('program-bitstream', help="program bitstream")
+    xlx_subparser.add_argument('bitstream', type=pathlib.PurePath, help="bitstream file")
+    xlx_subparser.set_defaults(func=ClientSession.xlx_program_bitstream)
+
+    xlx_subparser = xlx_subparsers.add_parser('boot', help='force boot mode and reset device')
+    xlx_subparser.add_argument('bootmode', type=str, help="Boot mode to select (jtag, sd, qsmi, emmc, usb")
+    xlx_subparser.set_defaults(func=ClientSession.xlx_force_bootmode)
+
+    xlx_subparser = xlx_subparsers.add_parser('agent-url', help='print the agent url')
+    xlx_subparser.set_defaults(func=ClientSession.xlx_agent_url)
 
     subparser = subparsers.add_parser("reserve", help="create a reservation")
     subparser.add_argument("--wait", action="store_true", help="wait until the reservation is allocated")
