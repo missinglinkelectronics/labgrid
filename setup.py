@@ -3,12 +3,12 @@
 from setuptools import setup, Extension
 
 module_filsel = Extension('libfilsel',
-                    sources = ['labgrid/clib/filsel.c'],
+                    sources = ['clib/filsel.c'],
                     extra_compile_args=['-Wall', '-shared', '-fPIC'],
                     extra_link_args=['-ldl'])
 
 module_hwsf = Extension('libhwsf',
-                    sources = ['labgrid/clib/hwsf.c'],
+                    sources = ['clib/hwsf.c'],
                     extra_compile_args=['-Wall', '-shared', '-fPIC'],
                     extra_link_args=['-ldl'])
 
