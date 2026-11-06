@@ -21,3 +21,6 @@
 /dockerfiles/staging/coordinator/*
 !/dockerfiles/staging/coordinator/places_example.yaml
 /.idea
+
+# in-place built LD_PRELOAD libraries (editable installs)
+/lib*.so
