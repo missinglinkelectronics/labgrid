@@ -285,6 +285,8 @@ def pytest_addoption(parser):
                      help="Run SSHManager tests against localhost")
     parser.addoption("--ssh-username", default=None,
                      help="SSH username to use for SSHDriver testing")
+    parser.addoption("--hardware", default=None,
+                     help="YAML config file for tests in hardware subfolder.")
 
 def pytest_configure(config):
     # register an additional marker
