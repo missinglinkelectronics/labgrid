@@ -1,7 +1,18 @@
+# one pipeline per push: for a branch with an open merge request only the
+# merge request pipeline, "Run pipeline" still works for such branches
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_PIPELINE_SOURCE == "web"
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    - when: always
+
 stages:
   - lint
   - test
   - doc
+  - hardware
 
 before_script:
   - python3 -m venv .venv
@@ -11,6 +22,9 @@ before_script:
 lint:
   stage: lint
   dependencies: []
+  rules:
+    # in all pipelines, also merge request pipelines (test:hardware needs it)
+    - when: on_success
   script:
     - pip install pylint-gitlab
     # call ruff twice as there is no option to print output and generate report
@@ -28,6 +42,9 @@ test:
   stage: test
   dependencies: []
   allow_failure: true
+  rules:
+    # in all pipelines, also merge request pipelines (test:hardware needs it)
+    - when: on_success
   script:
     # set localhost known_hosts to current localhost
     - ssh-keygen -f "$HOME/.ssh/known_hosts" -R "localhost" || true
@@ -42,6 +59,28 @@ test:
   artifacts:
     reports:
       junit: junit.xml
+
+test:hardware:
+  stage: hardware
+  # only run if lint and test passed, do not wait for doc
+  needs:
+    - job: lint
+      artifacts: false
+    - job: test
+      artifacts: false
+  variables:
+    # identify the CI client sessions on the coordinator, e.g. as place owner
+    LG_HOSTNAME: ci-${CI_PIPELINE_ID}
+  rules:
+    # only with a hardware config: automatically for tags, merge requests and
+    # pipelines started manually ("Run pipeline"), otherwise on demand
+    - if: $HARDWARE_YAML && ($CI_COMMIT_TAG || $CI_PIPELINE_SOURCE == "merge_request_event" || $CI_PIPELINE_SOURCE == "web")
+    - if: $HARDWARE_YAML
+      when: manual
+      # do not block the pipeline while not started
+      allow_failure: true
+  script:
+    - pytest -v tests/hardware --hardware $HARDWARE_YAML --junit-xml=junit.xml
 
 pages:
   stage: doc
