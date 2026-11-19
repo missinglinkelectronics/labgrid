@@ -33,7 +33,7 @@ import yaml
 
 from labgrid.remote.client import start_session
 
-from helpers import filter_places_for_resources, get_matched_resources, lgc
+from helpers import filter_places_for_resources, get_matched_resources, lgc, temp_places
 
 
 #
@@ -108,6 +108,9 @@ def hardware_config(pytestconfig, labgrid_session):
 
     The merged settings of a resource are available in
     place.test_config[<resource class>].
+
+    With --temp-exporter the places are replaced by temporary places using
+    temporary exporters of the current code (see temp_places).
     """
     with open(pytestconfig.getoption("--hardware")) as fp:
         config = yaml.safe_load(fp) or {}
@@ -142,7 +145,11 @@ def hardware_config(pytestconfig, labgrid_session):
     for place in places:
         place.matched_resources = get_matched_resources(place, labgrid_session.resources)
 
-    yield places
+    if pytestconfig.getoption("--temp-exporter"):
+        with temp_places(labgrid_session, places) as temp:
+            yield temp
+    else:
+        yield places
 
 
 @pytest.fixture(scope="module")

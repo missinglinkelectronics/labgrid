@@ -80,7 +80,14 @@ test:hardware:
       # do not block the pipeline while not started
       allow_failure: true
   script:
-    - pytest -v tests/hardware --hardware $HARDWARE_YAML --junit-xml=junit.xml
+    # set HARDWARE_TEMP_EXPORTER to test via temporary exporters of this code
+    - pytest -v tests/hardware --hardware $HARDWARE_YAML ${HARDWARE_TEMP_EXPORTER:+--temp-exporter} --junit-xml=junit.xml
+  artifacts:
+    when: always
+    paths:
+      - lgtest-*.log
+    reports:
+      junit: junit.xml
 
 pages:
   stage: doc

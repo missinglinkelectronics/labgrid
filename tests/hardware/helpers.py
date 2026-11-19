@@ -22,21 +22,27 @@ THE SOFTWARE.
 
 """
 
+import contextlib
+import importlib.metadata
 import logging
 import os
 import subprocess
+import tempfile
+import threading
+import time
 
 from labgrid.remote.common import Place
 
 
-# prefix of the places created by the tests, unique per test run
+# prefix of the places and exporters created by the tests, unique per test run
 PREFIX = f"lgtest-{os.environ.get('CI_JOB_ID', os.getpid())}"
 
 
 def lgc(cmd: list[str] | str,
         place: str = None,
         wrapper: str = None,
-        check: bool = True) -> subprocess.CompletedProcess:
+        check: bool = True,
+        timeout: float = None) -> subprocess.CompletedProcess:
     """ call labgrid-client with the given parameters
 
     important: call the python module not the binary to test the current code
@@ -46,6 +52,7 @@ def lgc(cmd: list[str] | str,
     :param str place: if set run the command for the given place
     :param str wrapper: if set run the command prefixed by the wrapper command
     :param bool check: if set subprocess.run will raise on exit code != 0
+    :param float timeout: if set subprocess.run will raise after the timeout
     """
     basecmd = []
     if wrapper:
@@ -61,7 +68,7 @@ def lgc(cmd: list[str] | str,
     cmdstr = " ".join(basecmd + cmd)
 
     try:
-        proc = subprocess.run(basecmd + cmd, check=check,
+        proc = subprocess.run(basecmd + cmd, check=check, timeout=timeout,
                               capture_output=True, encoding="utf-8")
     except subprocess.CalledProcessError as e:
         logging.error(f"cmd: '{cmdstr}' failed with {e.returncode}.\n{e.stdout}\n{e.stderr}")
@@ -104,3 +111,237 @@ def filter_places_for_resources(places: [Place], resource: str):
             continue
         ret.append(p)
     return ret
+
+
+#
+# temporary exporter
+#
+# With --temp-exporter the configured places are not used directly. Instead
+# for each place:
+#  - the place is reserved, so nobody can acquire it while its resources are
+#    used via the temporary exporter
+#  - on each exporter host of the place resources the current code is
+#    installed into a temporary venv and an exporter is started with the
+#    place resources copied from the config of the running exporter
+#  - a temporary place matching those resources is used for the tests
+#
+SSH_OPTS = ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new"]
+
+# runs on the exporter host to copy the place resources from the config of
+# the running exporter with the given name
+EXTRACT_CONFIG = r"""
+import os, socket, sys
+from labgrid.remote.config import ResourceConfig
+from labgrid.util.yaml import dump
+
+name, out, wanted = sys.argv[1], sys.argv[2], sys.argv[3:]
+for pid in filter(str.isdigit, os.listdir("/proc")):
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            args = f.read().decode().split("\0")[:-1]
+    except OSError:
+        continue
+    # the exporter script directly or via python, not e.g. 'service labgrid-exporter status'
+    is_script = any(os.path.basename(a) == "labgrid-exporter" for a in args[:2])
+    if not (is_script or args[1:3] == ["-m", "labgrid.remote.exporter"]):
+        continue
+    exporter = socket.gethostname()
+    for i, a in enumerate(args):
+        if a in ("-n", "--name"):
+            exporter = args[i + 1]
+        elif a.startswith("--name="):
+            exporter = a.split("=", 1)[1]
+    if exporter == name:
+        config = args[-1]
+        break
+else:
+    sys.exit(f"no running exporter {name} found")
+if not os.path.isabs(config):
+    sys.exit(f"config path {config} of exporter {name} is not absolute")
+
+env = {"env": os.environ, "isolated": False, "hostname": socket.gethostname(), "name": name}
+data = ResourceConfig(config, env).data
+result = {}
+for item in wanted:
+    group, resource = item.split("/")
+    result.setdefault(group, {})[resource] = data[group][resource]
+with open(out, "w") as f:
+    dump(result, f)
+"""
+
+
+def ssh(host: str, cmd: str, check: bool = True, **kwargs) -> subprocess.CompletedProcess:
+    """ run a shell command on the given host """
+    logging.debug(f"ssh {host}: {cmd}")
+    proc = subprocess.run(["ssh", *SSH_OPTS, host, cmd],
+                          capture_output=True, encoding="utf-8", **kwargs)
+    if check and proc.returncode:
+        raise RuntimeError(f"ssh {host} '{cmd}' failed with {proc.returncode}:\n{proc.stdout}\n{proc.stderr}")
+    return proc
+
+
+def source_archive(directory: str) -> str:
+    """ create an archive of the committed code (HEAD) and return its path
+
+    the wheel can not be used on the exporter host as it contains C extensions
+    for the python version of the test runner
+    """
+    root = os.path.join(os.path.dirname(__file__), "..", "..")
+    archive = os.path.join(directory, "labgrid.tar")
+    subprocess.run(["git", "-C", root, "archive", "-o", archive, "HEAD"], check=True)
+    return archive
+
+
+class TempExporter:
+    """ exporter of the current code on the host of an original exporter """
+
+    def __init__(self, exporter: str, host: str):
+        self.exporter = exporter
+        self.host = host
+        self.name = f"{PREFIX}-{exporter}"
+        self.resources = []  # 'group/name' of the resources to export
+        self.dir = None
+
+    def start(self, archive: str):
+        logging.info(f"Starting exporter {self.name} on {self.host} for {self.resources}")
+        self.dir = ssh(self.host, "mktemp -d --tmpdir labgrid-test.XXXXXX").stdout.strip()
+        subprocess.run(["scp", "-q", *SSH_OPTS, archive, f"{self.host}:{self.dir}/labgrid.tar"],
+                       check=True)
+        # there is no git repo, so the version must be passed to setuptools_scm
+        version = importlib.metadata.version("labgrid")
+        ssh(self.host, f"cd {self.dir} && mkdir src && tar -xf labgrid.tar -C src && "
+                       f"python3 -m venv venv && SETUPTOOLS_SCM_PRETEND_VERSION={version} "
+                       f"venv/bin/pip install -q './src[dev]'")
+        ssh(self.host, f"{self.dir}/venv/bin/python - {self.exporter} {self.dir}/exporter.yaml "
+                       + " ".join(self.resources), input=EXTRACT_CONFIG)
+        logging.info(ssh(self.host, f"cat {self.dir}/exporter.yaml").stdout)
+        # only background the exporter itself (a backgrounded subshell would
+        # keep the ssh connection open), the timeout stops it in case the
+        # teardown is never run
+        coordinator = os.environ.get("LG_COORDINATOR", "127.0.0.1:20408")
+        ssh(self.host, f"cd {self.dir} || exit 1; LG_COORDINATOR={coordinator} nohup timeout 3h "
+                       f"venv/bin/labgrid-exporter --name {self.name} exporter.yaml "
+                       f"> exporter.log 2>&1 < /dev/null & echo $! > {self.dir}/exporter.pid")
+
+    def wait(self, session, timeout: int = 60):
+        """ wait until all resources are known to the coordinator """
+        for _ in range(timeout):
+            groups = session.resources.get(self.name, {})
+            exported = [f"{g}/{n}" for g, group in groups.items()
+                        for n, r in group.items() if r.data.get('cls')]
+            if all(r in exported for r in self.resources):
+                return
+            time.sleep(1)
+        raise TimeoutError(f"exporter {self.name} did not export {self.resources}")
+
+    def stop(self):
+        if not self.dir:
+            return
+        ssh(self.host, f"kill $(cat {self.dir}/exporter.pid)", check=False)
+        time.sleep(2)
+        # keep the log, e.g. as CI artifact
+        with open(f"{self.name}.log", "w") as f:
+            f.write(ssh(self.host, f"cat {self.dir}/exporter.log", check=False).stdout)
+        ssh(self.host, f"rm -rf {self.dir}", check=False)
+        self.dir = None
+
+
+class Reservation:
+    """ reservation of a place, refreshed in the background until canceled
+
+    raises TimeoutError if the place is not allocated within the timeout,
+    e.g. as someone else acquired or reserved it meanwhile
+    """
+
+    def __init__(self, place: str, timeout: int = 10):
+        out = lgc(f"reserve --shell name={place}").stdout
+        self.token = out.strip().split("=", 1)[1]
+        try:
+            lgc(f"wait {self.token}", timeout=timeout)
+        except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as e:
+            # do not leave a waiting reservation behind, it would be allocated later
+            lgc(f"cancel-reservation {self.token}", check=False)
+            raise TimeoutError(f"reservation of place {place} not allocated") from e
+        self.stopped = threading.Event()
+        self.thread = threading.Thread(target=self.refresh, daemon=True)
+        self.thread.start()
+
+    def refresh(self):
+        # the coordinator expires reservations after 60s without a poll
+        while not self.stopped.wait(20):
+            lgc(f"wait {self.token}", check=False, timeout=60)
+
+    def cancel(self):
+        self.stopped.set()
+        self.thread.join()
+        lgc(f"cancel-reservation {self.token}", check=False)
+
+
+def wait_for_place(session, name: str, timeout: int = 10) -> Place:
+    """ wait until the session knows the place with its matches """
+    for _ in range(timeout * 10):
+        place = session.places.get(name)
+        if place and place.matches:
+            return place
+        time.sleep(0.1)
+    raise TimeoutError(f"place {name} not found")
+
+
+@contextlib.contextmanager
+def temp_places(session, places: [Place]):
+    """ replace the given places by temporary places using temporary exporters """
+    # without any matched resources there is nothing to export
+    for place in places:
+        if not place.matched_resources:
+            logging.warning(f"Not using place {place.name} as no resources match")
+    places = [p for p in places if p.matched_resources]
+
+    with contextlib.ExitStack() as cleanup, tempfile.TemporaryDirectory() as tmpdir:
+        archive = source_archive(tmpdir)
+
+        # reserve the places and collect the resources per exporter, skip
+        # places which can not be reserved
+        exporters = {}
+        reserved = []
+        for place in places:
+            try:
+                cleanup.callback(Reservation(place.name).cancel)
+            except TimeoutError as e:
+                logging.warning(f"Not using place {place.name}: {e}")
+                continue
+            reserved.append(place)
+            for resource in place.matched_resources:
+                exporter, group, _, name = resource.match
+                if exporter not in exporters:
+                    exporters[exporter] = TempExporter(exporter, resource.params['extra']['proxy'])
+                exporters[exporter].resources.append(f"{group}/{name}")
+        places = reserved
+
+        for exporter in exporters.values():
+            cleanup.callback(exporter.stop)
+            exporter.start(archive)
+        for exporter in exporters.values():
+            exporter.wait(session)
+
+        # create the temporary places matching the same resources
+        temp = []
+        for place in places:
+            name = f"{PREFIX}-{place.name}"
+            lgc("delete", name, check=False)
+            lgc("create", name)
+            cleanup.callback(lgc, "delete", name, check=False)
+            for resource in place.matched_resources:
+                exporter, group, cls, rname = resource.match
+                pattern = f"{exporters[exporter].name}/{group}/{cls}/{rname}"
+                rename = place.getmatch(resource.match).rename
+                if rename:
+                    lgc(f"add-named-match {pattern} {rename}", name)
+                else:
+                    lgc(f"add-match {pattern}", name)
+            temp_place = wait_for_place(session, name)
+            temp_place.test_config = place.test_config
+            temp_place.matched_resources = get_matched_resources(temp_place, session.resources)
+            logging.info(f"Using place {name} instead of {place.name}")
+            temp.append(temp_place)
+
+        yield temp
