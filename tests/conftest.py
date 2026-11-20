@@ -288,7 +288,11 @@ def pytest_addoption(parser):
     parser.addoption("--hardware", default=None,
                      help="YAML config file for tests in hardware subfolder.")
     parser.addoption("--temp-exporter", action="store_true",
-                     help="Run the hardware tests via temporary exporters of the current code.")
+                     help="Run the hardware tests via temporary exporters.")
+    parser.addoption("--use-debs", default=None, metavar="DIR",
+                     help="Run the client and the temporary exporters of the hardware tests "
+                          "from the content of the Ubuntu packages in DIR/<release>/ "
+                          "instead of the current code.")
 
 def pytest_configure(config):
     # register an additional marker

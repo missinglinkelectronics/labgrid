@@ -33,7 +33,8 @@ import yaml
 
 from labgrid.remote.client import start_session
 
-from helpers import filter_places_for_resources, get_matched_resources, lgc, temp_places
+from helpers import (filter_places_for_resources, get_matched_resources, lgc, package_client,
+                     temp_places)
 
 
 #
@@ -45,6 +46,19 @@ def hardware_enabled(pytestconfig):
     when a config is given (it may be empty) """
     if pytestconfig.getoption("--hardware") is None:
         pytest.skip("hardware tests not enabled (enable with --hardware <config.yaml>)")
+
+
+@pytest.fixture(scope="session", autouse=True)
+def client(pytestconfig, hardware_enabled):
+    """ with --use-debs all tests use the client of the package """
+    debs = pytestconfig.getoption("--use-debs")
+    if debs and not os.path.isdir(debs):
+        pytest.fail(f"package directory {debs} not found")
+    if debs:
+        with package_client(debs):
+            yield
+    else:
+        yield
 
 
 @pytest.fixture(scope="module")
@@ -110,7 +124,8 @@ def hardware_config(pytestconfig, labgrid_session):
     place.test_config[<resource class>].
 
     With --temp-exporter the places are replaced by temporary places using
-    temporary exporters of the current code (see temp_places).
+    temporary exporters of the current code, with --use-debs of the packaged
+    code (see temp_places).
     """
     with open(pytestconfig.getoption("--hardware")) as fp:
         config = yaml.safe_load(fp) or {}
@@ -146,7 +161,8 @@ def hardware_config(pytestconfig, labgrid_session):
         place.matched_resources = get_matched_resources(place, labgrid_session.resources)
 
     if pytestconfig.getoption("--temp-exporter"):
-        with temp_places(labgrid_session, places) as temp:
+        debs = pytestconfig.getoption("--use-debs")
+        with temp_places(labgrid_session, places, debs) as temp:
             yield temp
     else:
         yield places

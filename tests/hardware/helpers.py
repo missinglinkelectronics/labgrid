@@ -23,9 +23,11 @@ THE SOFTWARE.
 """
 
 import contextlib
+import glob
 import importlib.metadata
 import logging
 import os
+import platform
 import subprocess
 import tempfile
 import threading
@@ -37,6 +39,9 @@ from labgrid.remote.common import Place
 # prefix of the places and exporters created by the tests, unique per test run
 PREFIX = f"lgtest-{os.environ.get('CI_JOB_ID', os.getpid())}"
 
+# the client called by lgc, see package_client
+CLIENT = ['python', '-m', 'labgrid.remote.client']
+
 
 def lgc(cmd: list[str] | str,
         place: str = None,
@@ -47,6 +52,7 @@ def lgc(cmd: list[str] | str,
 
     important: call the python module not the binary to test the current code
                seen, not the code installed in some venv or the system
+               (with --use-debs the client of the package)
 
     :param str cmd: the command arguments
     :param str place: if set run the command for the given place
@@ -57,7 +63,7 @@ def lgc(cmd: list[str] | str,
     basecmd = []
     if wrapper:
         basecmd.append(wrapper)
-    basecmd.extend(['python', '-m', 'labgrid.remote.client'])
+    basecmd.extend(CLIENT)
     if type(cmd) is str:
         cmd = cmd.split()
     if place:
@@ -123,6 +129,9 @@ def filter_places_for_resources(places: [Place], resource: str):
 #  - on each exporter host of the place resources the current code is
 #    installed into a temporary venv and an exporter is started with the
 #    place resources copied from the config of the running exporter
+#  - with --use-debs the venv of the labgrid-base package for the
+#    release of the host is extracted instead (not installed), to test the
+#    packaged code and dependencies
 #  - a temporary place matching those resources is used for the tests
 #
 SSH_OPTS = ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new"]
@@ -192,6 +201,34 @@ def source_archive(directory: str) -> str:
     return archive
 
 
+def find_package(debs: str, release: str, host: str) -> str:
+    """ return the path of the labgrid-base package for the release """
+    packages = glob.glob(os.path.join(debs, release, "labgrid-base_*.deb"))
+    if len(packages) != 1:
+        raise RuntimeError(f"expected one labgrid-base package for {release} of {host} "
+                           f"in {debs}, found {packages}")
+    logging.info(f"Using {packages[0]} on {host}")
+    return packages[0]
+
+
+@contextlib.contextmanager
+def package_client(debs: str):
+    """ use the client of the labgrid-base package for the release of this
+    host in lgc, extracted like for the temporary exporters
+    """
+    global CLIENT
+    release = platform.freedesktop_os_release()["VERSION_CODENAME"]
+    package = find_package(debs, release, platform.node())
+    default = CLIENT
+    with tempfile.TemporaryDirectory() as tmpdir:
+        subprocess.run(["dpkg-deb", "-x", package, tmpdir], check=True)
+        CLIENT = [f"{tmpdir}/opt/venvs/labgrid/bin/python", '-m', 'labgrid.remote.client']
+        try:
+            yield
+        finally:
+            CLIENT = default
+
+
 class TempExporter:
     """ exporter of the current code on the host of an original exporter """
 
@@ -202,17 +239,42 @@ class TempExporter:
         self.resources = []  # 'group/name' of the resources to export
         self.dir = None
 
-    def start(self, archive: str):
-        logging.info(f"Starting exporter {self.name} on {self.host} for {self.resources}")
-        self.dir = ssh(self.host, "mktemp -d --tmpdir labgrid-test.XXXXXX").stdout.strip()
-        subprocess.run(["scp", "-q", *SSH_OPTS, archive, f"{self.host}:{self.dir}/labgrid.tar"],
+    def copy(self, source: str, name: str):
+        subprocess.run(["scp", "-q", *SSH_OPTS, source, f"{self.host}:{self.dir}/{name}"],
                        check=True)
+
+    def install_source(self, archive: str) -> str:
+        """ install the source archive into a venv, return the path of its python """
+        self.copy(archive, "labgrid.tar")
         # there is no git repo, so the version must be passed to setuptools_scm
         version = importlib.metadata.version("labgrid")
         ssh(self.host, f"cd {self.dir} && mkdir src && tar -xf labgrid.tar -C src && "
                        f"python3 -m venv venv && SETUPTOOLS_SCM_PRETEND_VERSION={version} "
                        f"venv/bin/pip install -q './src[dev]'")
-        ssh(self.host, f"{self.dir}/venv/bin/python - {self.exporter} {self.dir}/exporter.yaml "
+        return f"{self.dir}/venv/bin/python"
+
+    def extract_package(self, debs: str) -> str:
+        """ extract the labgrid-base package for the release of the host,
+        return the path of the python of its venv
+
+        the venv works from any path when its python is called directly, its
+        scripts would need the installed path /opt/venvs/labgrid
+        """
+        release = ssh(self.host, ". /etc/os-release && echo $VERSION_CODENAME").stdout.strip()
+        package = find_package(debs, release, self.host)
+        self.copy(package, "labgrid-base.deb")
+        ssh(self.host, f"cd {self.dir} && dpkg-deb -x labgrid-base.deb root")
+        return f"{self.dir}/root/opt/venvs/labgrid/bin/python"
+
+    def start(self, source: str):
+        """ source is the archive of the code or the directory of the packages """
+        logging.info(f"Starting exporter {self.name} on {self.host} for {self.resources}")
+        self.dir = ssh(self.host, "mktemp -d --tmpdir labgrid-test.XXXXXX").stdout.strip()
+        if os.path.isdir(source):
+            python = self.extract_package(source)
+        else:
+            python = self.install_source(source)
+        ssh(self.host, f"{python} - {self.exporter} {self.dir}/exporter.yaml "
                        + " ".join(self.resources), input=EXTRACT_CONFIG)
         logging.info(ssh(self.host, f"cat {self.dir}/exporter.yaml").stdout)
         # only background the exporter itself (a backgrounded subshell would
@@ -220,7 +282,7 @@ class TempExporter:
         # teardown is never run
         coordinator = os.environ.get("LG_COORDINATOR", "127.0.0.1:20408")
         ssh(self.host, f"cd {self.dir} || exit 1; LG_COORDINATOR={coordinator} nohup timeout 3h "
-                       f"venv/bin/labgrid-exporter --name {self.name} exporter.yaml "
+                       f"{python} -m labgrid.remote.exporter --name {self.name} exporter.yaml "
                        f"> exporter.log 2>&1 < /dev/null & echo $! > {self.dir}/exporter.pid")
 
     def wait(self, session, timeout: int = 60):
@@ -288,8 +350,12 @@ def wait_for_place(session, name: str, timeout: int = 10) -> Place:
 
 
 @contextlib.contextmanager
-def temp_places(session, places: [Place]):
-    """ replace the given places by temporary places using temporary exporters """
+def temp_places(session, places: [Place], debs: str | None = None):
+    """ replace the given places by temporary places using temporary exporters
+
+    the exporters run the current code, or with debs the content of the
+    packages in that directory
+    """
     # without any matched resources there is nothing to export
     for place in places:
         if not place.matched_resources:
@@ -297,7 +363,7 @@ def temp_places(session, places: [Place]):
     places = [p for p in places if p.matched_resources]
 
     with contextlib.ExitStack() as cleanup, tempfile.TemporaryDirectory() as tmpdir:
-        archive = source_archive(tmpdir)
+        source = debs or source_archive(tmpdir)
 
         # reserve the places and collect the resources per exporter, skip
         # places which can not be reserved
@@ -319,7 +385,7 @@ def temp_places(session, places: [Place]):
 
         for exporter in exporters.values():
             cleanup.callback(exporter.stop)
-            exporter.start(archive)
+            exporter.start(source)
         for exporter in exporters.values():
             exporter.wait(session)
 

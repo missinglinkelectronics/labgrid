@@ -62,12 +62,15 @@ test:
 
 test:hardware:
   stage: hardware
-  # only run if lint and test passed, do not wait for doc
+  # only run if lint and test passed, do not wait for doc, but wait for the
+  # packages and get them, if the pipeline builds them
   needs:
     - job: lint
       artifacts: false
     - job: test
       artifacts: false
+    - job: package
+      optional: true
   variables:
     # identify the CI client sessions on the coordinator, e.g. as place owner
     LG_HOSTNAME: ci-${CI_PIPELINE_ID}
@@ -80,8 +83,12 @@ test:hardware:
       # do not block the pipeline while not started
       allow_failure: true
   script:
-    # set HARDWARE_TEMP_EXPORTER to test via temporary exporters of this code
-    - pytest -v tests/hardware --hardware $HARDWARE_YAML ${HARDWARE_TEMP_EXPORTER:+--temp-exporter} --junit-xml=junit.xml
+    # if the pipeline built the packages (their artifacts are in build/ubuntu),
+    # run the client (and the temporary exporters) from their content instead
+    # of this code
+    - if [ -d build/ubuntu ]; then USE_DEBS="--use-debs build/ubuntu"; fi
+    # set HARDWARE_TEMP_EXPORTER to test via temporary exporters
+    - pytest -v tests/hardware --hardware $HARDWARE_YAML ${HARDWARE_TEMP_EXPORTER:+--temp-exporter} $USE_DEBS --junit-xml=junit.xml
   artifacts:
     when: always
     paths:
