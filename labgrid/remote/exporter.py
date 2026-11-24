@@ -10,6 +10,7 @@ import sys
 import os
 import os.path
 import tempfile
+import threading
 import time
 import traceback
 import signal
@@ -27,7 +28,7 @@ import grpc
 from .config import ResourceConfig
 from .common import ResourceEntry, queue_as_aiter
 from .generated import labgrid_coordinator_pb2, labgrid_coordinator_pb2_grpc
-from ..util import get_free_port, labgrid_version
+from ..util import amtpower, get_free_port, labgrid_version
 
 
 exports: Dict[str, Type[ResourceEntry]] = {}
@@ -1116,48 +1117,59 @@ class AMTPowerPortExport(ResourceExport):
 
         self.lastpoll = 0
         self.job = None
+        self.result = None
         self.local.avail = False
         self.status = None
+        self.failures = 0
 
     def poll(self):
-        now = time.monotonic()
         if self.job:
-            self.lastpoll = now
-            if self.job.poll() is None:
+            if self.job.is_alive():
                 return super().poll()
-            self.status = self._amt_parse(self.job.returncode)
-
-            if self.job.returncode != 0:
-                self.local.avail = False
-            else:
-                self.local.avail = True
+            self._poll_done()
             self.job = None
             return super().poll()
 
-        if now - self.lastpoll < self.local.polling:
+        now = time.monotonic()
+        if self.local.polling <= 0 or now - self.lastpoll < self.local.polling:
             return super().poll()
         self.lastpoll = now
 
-        if self.local.polling > 0:
-            self.job = self._amt_power('status')
-
+        # the request can take a while (timeout, retries), do not block the
+        # exporter meanwhile
+        self.result = None
+        self.job = threading.Thread(target=self._poll_job, daemon=True,
+                                    name=f"AMTPowerPort({self.local.host})")
+        self.job.start()
         return super().poll()
 
-    def _amt_power(self, cmd):
-        runstr = f"amtctrl {self.local.host} {cmd} -p"
-        p = subprocess.Popen(runstr.split(' '), text=True,
-                             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                             stdin=subprocess.PIPE)
-        p.stdin.write(self.local.password)
-        p.stdin.close()
-        return p
+    def _poll_job(self):
+        try:
+            self.result = amtpower.get_power(self.local.host, self.local.password,
+                                             timeout=self.local.timeout)
+        except amtpower.AMTError as e:
+            self.result = e
 
-    def _amt_parse(self, ret):
-        out = self.job.stdout.read() + self.job.stderr.read()
-        if ret != 0:
-            out = out.split(']')[-1]
-            out = ''.join(x for x in out if not x in ['(',')','"', "'"])
-        return out.strip().upper()
+    def _poll_done(self):
+        if isinstance(self.result, amtpower.AMTError):
+            # AMT is flaky, e.g. directly after power on, only mark it as
+            # unavailable if it fails repeatedly
+            self.failures += 1
+            self.status = f"ERROR: {self.result}"
+            if self.local.avail:
+                logging.warning("AMTPowerPort(%s): poll failed (%d times): %s",
+                                self.local.host, self.failures, self.result)
+                if self.failures > 5:
+                    logging.warning("AMTPowerPort(%s): failed too often, marking as unavailable",
+                                    self.local.host)
+                    self.local.avail = False
+            return
+        if self.failures and self.local.avail:
+            logging.warning("AMTPowerPort(%s): poll recovered after %d failures",
+                            self.local.host, self.failures)
+        self.failures = 0
+        self.status = self.result.upper()
+        self.local.avail = True
 
     def _get_params(self):
         """Helper function to return parameters"""

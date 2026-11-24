@@ -333,7 +333,9 @@ on a remote computer.
 
 AMTPowerPort
 ++++++++++++
-A :any:`AMTPowerPort` describes a AMT port accessible via `amtctrl`.
+A :any:`AMTPowerPort` describes the Intel AMT interface of a PC.
+It is controlled via WS-Management, this needs the ``amt`` extra
+(``pip install labgrid[amt]``).
 
 .. code-block:: yaml
 
@@ -344,8 +346,11 @@ A :any:`AMTPowerPort` describes a AMT port accessible via `amtctrl`.
 Arguments:
  - host (str): hostname or ip the AMT interface of the PC is reachable
  - password (str): password to use for AMT login
- - timeout (int): time to wait for the command to finish
- - polling (int): interval to poll resource in exporter (disabled if 0)
+ - timeout (int, default=30): timeout in seconds of each AMT request, failed
+   requests are retried a few times
+ - polling (int, default=0): interval in seconds to poll the power state in
+   the exporter (disabled if 0), the resource is only marked as unavailable
+   after repeated failures
 
 Used by:
   - `AMTPowerDriver`_
@@ -2702,8 +2707,8 @@ Arguments:
 
 AMTPowerDriver
 ~~~~~~~~~~~~~~
-An :any:`AMTPowerDriver` controls the power of a PC via Intel AMT using
-:program:`amtctrl`.
+An :any:`AMTPowerDriver` controls the power of a PC via Intel AMT.
+It needs the ``amt`` extra (``pip install labgrid[amt]``).
 
 Binds to:
   port:

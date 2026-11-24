@@ -43,7 +43,7 @@ class AMTPowerPort(Resource):
     Args:
         host (str): hostname or ip the AMT interface of the PC is reachable
         password (str): password to use for AMT login
-        timeout (int): time to wait for command to finish
+        timeout (int): timeout of each AMT request (failed ones are retried)
         polling (int): interval to poll resource in exporter (disabled if 0)
     """
     host = attr.ib(validator=attr.validators.instance_of(str))

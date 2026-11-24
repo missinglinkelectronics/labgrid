@@ -13,6 +13,7 @@ from ..resource import NetworkPowerPort
 from ..step import step
 from ..util.proxy import proxymanager
 from ..util.helper import processwrapper
+from ..util import amtpower
 from .common import Driver
 from .exception import ExecutionError
 
@@ -472,36 +473,30 @@ class AMTPowerDriver(Driver, PowerResetMixin, PowerProtocol):
     def __attrs_post_init__(self):
         super().__attrs_post_init__()
 
-    def _amt_power(self, cmd):
-        runstr = f"amtctrl -p {self.port.host} {cmd}"
-        p = subprocess.Popen(runstr.split(' '), text=True,
-                             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                             stdin=subprocess.PIPE)
-        p.stdin.write(self.port.password)
-        p.stdin.close()
-        p.wait(self.port.timeout)
-        out = p.stdout.read() + p.stderr.read()
-        assert p.returncode == 0, "Failed to execute AMT command {cmd}, ret: {p.returncode}, {out}"
-        return out.strip()
+    def _amt(self, func, *args):
+        try:
+            return func(self.port.host, self.port.password, *args, timeout=self.port.timeout)
+        except amtpower.AMTError as e:
+            raise ExecutionError(str(e)) from e
 
     @Driver.check_active
     @step()
     def on(self):
-        self._amt_power("on")
+        self._amt(amtpower.set_power, "on")
 
     @Driver.check_active
     @step()
     def off(self):
-        self._amt_power("off")
+        self._amt(amtpower.set_power, "off")
 
     @Driver.check_active
     @step()
     def cycle(self):
-        self._amt_power("reboot")
+        self._amt(amtpower.set_power, "reboot")
 
     @Driver.check_active
     def get(self):
-        power = self._amt_power("status")
+        power = self._amt(amtpower.get_power)
         if power == "on":
             return True
         elif power == "off":
